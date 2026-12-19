@@ -148,7 +148,7 @@ hr { border: none; border-top: 1px solid #333; margin: 20px 0; }
 
   <label>Step 2a — Equipment Photo <span style="color:#f59e0b;font-size:11px;">Required</span></label>
   <div class="photo-zone" id="equip_zone">
-    <input type="file" id="equip_input" accept="image/*" capture="environment" onchange="onEquipPhoto()">
+    <input type="file" id="equip_input" accept="image/*" capture="environment" onchange="loadPhoto('equip')">
     <img id="equip_preview">
     <div class="hint" id="equip_hint">
       <div style="font-size:40px;margin-bottom:8px;">🏭</div>
@@ -160,7 +160,7 @@ hr { border: none; border-top: 1px solid #333; margin: 20px 0; }
 
   <label>Step 2b — Nameplate Photo <span style="color:#aaa;font-size:11px;">For AI extraction</span></label>
   <div class="photo-zone" id="photo_zone">
-    <input type="file" id="photo_input" accept="image/*" capture="environment" onchange="onPhoto()">
+    <input type="file" id="photo_input" accept="image/*" capture="environment" onchange="loadPhoto('photo')">
     <img id="photo_preview">
     <div class="hint" id="photo_hint">
       <div style="font-size:40px;margin-bottom:8px;">📋</div>
@@ -168,14 +168,14 @@ hr { border: none; border-top: 1px solid #333; margin: 20px 0; }
     </div>
   </div>
   <div style="text-align:center;margin:10px 0;color:#555;font-size:13px;">— or —</div>
-  <button class="btn btn-gray" onclick="noNameplate()" style="background:#2a2a2a;color:#ccc;border:1px solid #444;">No Nameplate / Enter Manually</button>
+  <button class="btn btn-gray" id="btn_manual" onclick="noNameplate()" style="background:#2a2a2a;color:#ccc;border:1px solid #444;">No Nameplate / Enter Manually</button>
 
   <div class="spinner" id="spinner">
     <div style="font-size:28px;margin-bottom:8px;">⏳</div>
-    Reading nameplate…
+    <span id="reading_status" role="status">Reading nameplate…</span>
   </div>
 
-  <div class="err" id="err_box"></div>
+  <div class="err" role="alert" id="err_box"></div>
 
   <button class="btn btn-amber" id="btn_extract" onclick="doExtract()" disabled>Extract Nameplate Data</button>
   <button class="btn btn-gray" onclick="goBack()">← Back</button>
@@ -188,6 +188,11 @@ hr { border: none; border-top: 1px solid #333; margin: 20px 0; }
 <div class="wrap">
 
   <div style="font-size:13px;color:#aaa;margin-bottom:4px;">Review and correct before saving.</div>
+  <p id="local_notice" hidden style="color:#fbbf24;margin-bottom:10px;">Read on this device. Check the numbers and specs against the photo before exporting. Fill in any blanks.</p>
+  <img id="plate_review" hidden alt="Nameplate for checking the extracted text" style="max-width:100%;max-height:260px;">
+  <div id="equip_photo_thumb" style="display:none">
+    <img id="equip_thumb_img" alt="Equipment photo" style="max-width:100%;max-height:180px;">
+  </div>
 
   <div class="result-row">
     <div>
@@ -254,6 +259,8 @@ hr { border: none; border-top: 1px solid #333; margin: 20px 0; }
 </div>
 </div>
 
+<script src="ocr/tesseract.min.js"></script>
+<script src="nameplate.js"></script>
 <script>
 var LOCS = {
   G23:["Basement prep kitchen","1st floor kitchen","2nd floor kitchen","Down bar","Up bar","Down dish room","Up front dish room","Up back dish room","Basement wine cellar","Basement futures","1st floor par room","2nd floor front par room","2nd floor back par room","Beer cooler room","Basement mechanical room","Mezzanine mechanical room","2nd floor mechanical room","10th floor mechanical","Basement electrical room 1","Basement electrical room 2","1st floor electrical room","2nd floor large electrical room","2nd floor small electrical room"],
@@ -278,9 +285,12 @@ var EQUIP = [
 var usedNums = {};
 var photoB64 = null;
 var equipB64 = null;
+var scanVersion = 0;
+var pendingPhotos = 0;
 
 function checkBothPhotos() {
-  var ready = equipB64 !== null;
+  var ready = equipB64 !== null && !pendingPhotos;
+  document.getElementById('btn_manual').disabled = !!pendingPhotos;
   document.getElementById('btn_extract').disabled = !ready;
   if (ready && !photoB64) {
     document.getElementById('btn_extract').innerText = 'Skip Nameplate — Enter Manually';
@@ -293,19 +303,49 @@ function checkBothPhotos() {
   }
 }
 
-function onEquipPhoto() {
-  var file = document.getElementById('equip_input').files[0];
+async function loadPhoto(kind) {
+  const input = document.getElementById(kind + '_input');
+  const file = input.files[0];
   if (!file) return;
-  var reader = new FileReader();
-  reader.onload = function(e) {
-    equipB64 = e.target.result.split(',')[1];
-    document.getElementById('equip_preview').src = e.target.result;
-    document.getElementById('equip_preview').style.display = 'block';
-    document.getElementById('equip_hint').style.display = 'none';
-    document.getElementById('equip_zone').classList.add('has-photo');
+  const version = scanVersion;
+  const errorBox = document.getElementById('err_box');
+  errorBox.className = 'err';
+  pendingPhotos++;
+  checkBothPhotos();
+  try {
+    const reader = new FileReader();
+    const src = await new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const image = new Image();
+    image.src = src;
+    await image.decode();
+    if (version !== scanVersion || input.files[0] !== file) return;
+    if (kind === 'equip') {
+      equipB64 = src.split(',')[1];
+      document.getElementById('equip_zone').classList.add('has-photo');
+    } else {
+      photoB64 = src.split(',')[1];
+    }
+    const preview = document.getElementById(kind + '_preview');
+    preview.src = src;
+    preview.style.display = 'block';
+    document.getElementById(kind + '_hint').style.display = 'none';
+  } catch {
+    if (version !== scanVersion || input.files[0] !== file) return;
+    input.value = '';
+    if (kind === 'equip') equipB64 = null;
+    else photoB64 = null;
+    document.getElementById(kind + '_preview').style.display = 'none';
+    document.getElementById(kind + '_hint').style.display = 'block';
+    errorBox.textContent = 'Could not open the photo. Try a JPEG or retake it.';
+    errorBox.className = 'err show';
+  } finally {
+    pendingPhotos--;
     checkBothPhotos();
-  };
-  reader.readAsDataURL(file);
+  }
 }
 
 function onRest() {
@@ -399,57 +439,50 @@ function show(id) {
 function goPhoto() { show('s2'); }
 function goBack() { show('s1'); }
 
-function onPhoto() {
-  var file = document.getElementById('photo_input').files[0];
-  if (!file) return;
-  var reader = new FileReader();
-  reader.onload = function(e) {
-    photoB64 = e.target.result.split(',')[1];
-    var img = document.getElementById('photo_preview');
-    img.src = e.target.result;
-    img.style.display = 'block';
-    document.getElementById('photo_hint').style.display = 'none';
-    document.getElementById('btn_extract').disabled = !equipB64;
-  checkBothPhotos();
-  };
-  reader.readAsDataURL(file);
-}
-
 function noNameplate() {
-  var rest = document.getElementById('sel_rest').value;
-  var eq = document.getElementById('sel_equip').value;
-  var num = document.getElementById('inp_num').value;
-  var id = rest + '-' + getCode(eq) + '-' + pad(parseInt(num));
-  var key = rest + '-' + getCode(eq);
-  usedNums[key] = Math.max(usedNums[key] || 0, parseInt(num));
-  document.getElementById('r_id').value = id;
-  if (equipB64) {
-    document.getElementById('equip_thumb_img').src = 'data:image/jpeg;base64,' + equipB64;
-    document.getElementById('equip_photo_thumb').style.display = 'block';
-  }
-  document.getElementById('r_rest').value = REST_NAMES[rest] || rest;
-  document.getElementById('r_loc').value = document.getElementById('sel_loc').value;
-  document.getElementById('r_type').value = eq;
-  document.getElementById('r_mfr').value = '';
-  document.getElementById('r_model').value = '';
-  document.getElementById('r_serial').value = '';
-  document.getElementById('r_desc').value = '';
-  document.getElementById('r_notes').value = 'No nameplate — data entered manually';
-  document.getElementById('r_equip_photo').value = equipB64 ? 'Captured' : '';
-  show('s3');
+  fillReview({notes: 'No nameplate — data entered manually'});
 }
 
-function doExtract() {
-  if (!equipB64) return;
-  if (!photoB64) { noNameplate(); return; }
-  document.getElementById('btn_extract').style.display = 'none';
-  document.getElementById('spinner').className = 'spinner show';
-  document.getElementById('err_box').className = 'err';
+async function doExtract() {
+  if (pendingPhotos || !equipB64) return;
+  if (!photoB64) return noNameplate();
+  const photo = document.getElementById('photo_preview');
+  const section = document.getElementById('s2');
+  const status = document.getElementById('reading_status');
+  const errorBox = document.getElementById('err_box');
+  const spinner = document.getElementById('spinner');
+  const controls = section.querySelectorAll('button, input');
+  controls.forEach(control => control.disabled = true);
+  spinner.className = 'spinner show';
+  status.textContent = 'Reading nameplate…';
+  errorBox.className = 'err';
+  try {
+    let fields;
+    let local = false;
+    try {
+      fields = await readWithClaude();
+    } catch {
+      local = true;
+      status.textContent = 'Reading on this device. The first scan downloads a 7 MB reader…';
+      fields = await readPlateLocally(photo);
+    }
+    fillReview(fields, local);
+  } catch {
+    errorBox.textContent = 'Could not read this plate. Retake the photo in good light or choose Enter Manually.';
+    errorBox.className = 'err show';
+  } finally {
+    spinner.className = 'spinner';
+    controls.forEach(control => control.disabled = false);
+    checkBothPhotos();
+  }
+}
 
+async function readWithClaude() {
   var prompt = 'Analyze this equipment nameplate photo. Return ONLY a JSON object with these keys: manufacturer, model, serial, description, equipmentType (one of: Refrigeration/Freezer/Ice Machine/Oven-Range/Fryer/Grill-Broiler/Dishwasher/Heat Pump/Exhaust Hood-Fan/Pump/Water Heater/Electrical Panel/Bar Equipment/Miscellaneous), notes (voltage amps BTU etc comma separated), installYear (4 digits or empty). Empty string if not visible. JSON only, no other text.';
 
-  fetch('https://hhg-facility-scanner.sweet-base-1178.workers.dev/', {
+  const response = await fetch('https://hhg-facility-scanner.sweet-base-1178.workers.dev/', {
     method: 'POST',
+    signal: AbortSignal.timeout(18000),
     headers: {'Content-Type':'application/json'},
     body: JSON.stringify({
       model: 'claude-sonnet-4-5',
@@ -457,48 +490,32 @@ function doExtract() {
       messages: [{
         role: 'user',
         content: [
-          {type:'image', source:{type:'base64', media_type:'image/jpeg', data: photoB64}},
+          {type:'image', source:{type:'base64', media_type:document.getElementById('photo_input').files[0].type || 'image/jpeg', data: photoB64}},
           {type:'text', text: prompt}
         ]
       }]
     })
-  })
-  .then(function(res) {
-    return res.text(); // Get raw text first, not JSON
-  })
-  .then(function(rawText) {
-    var data;
-    try {
-      data = JSON.parse(rawText);
-    } catch(e) {
-      throw new Error('Worker returned non-JSON: ' + rawText.slice(0, 300));
-    }
-    if (!data) throw new Error('Empty response');
-    if (data.error) throw new Error('API error: ' + (data.error.message || JSON.stringify(data.error)));
-    if (!data.content || !Array.isArray(data.content) || data.content.length === 0) {
-      throw new Error('No content array. Full response: ' + JSON.stringify(data).slice(0, 300));
-    }
-    var text = '';
-    for (var i = 0; i < data.content.length; i++) {
-      if (data.content[i].type === 'text') { text = data.content[i].text; break; }
-    }
-    if (!text) throw new Error('No text block found in content');
-    var s = text.indexOf('{');
-    var e = text.lastIndexOf('}');
-    if (s === -1 || e === -1) throw new Error('No JSON object in response: ' + text.slice(0, 200));
-    var obj = JSON.parse(text.slice(s, e+1));
-    fillReview(obj);
-  })
-  .catch(function(err) {
-    document.getElementById('spinner').className = 'spinner';
-    document.getElementById('btn_extract').style.display = 'block';
-    var eb = document.getElementById('err_box');
-    eb.innerText = 'Error: ' + err.message;
-    eb.className = 'err show';
   });
+  if (!response.ok) throw new Error('Recognition unavailable');
+  const data = await response.json();
+  const text = data.content?.find(block => block.type === 'text')?.text;
+  if (!text) throw new Error('No recognition result');
+  const fields = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
+  if (!fields || !['manufacturer','model','serial','description','notes'].some(
+    key => typeof fields[key] === 'string' && fields[key].trim()
+  )) throw new Error('No nameplate fields');
+  return fields;
 }
 
-function fillReview(obj) {
+function fillReview(obj, local = false) {
+  document.getElementById('local_notice').hidden = !local;
+  const plate = document.getElementById('plate_review');
+  plate.hidden = !photoB64;
+  if (photoB64) plate.src = document.getElementById('photo_preview').src;
+  if (equipB64) {
+    document.getElementById('equip_thumb_img').src = document.getElementById('equip_preview').src;
+    document.getElementById('equip_photo_thumb').style.display = 'block';
+  }
   var rest = document.getElementById('sel_rest').value;
   var eq = document.getElementById('sel_equip').value;
   var num = document.getElementById('inp_num').value;
@@ -517,7 +534,9 @@ function fillReview(obj) {
   document.getElementById('r_desc').value = obj.description || '';
   document.getElementById('r_notes').value = obj.notes || '';
   document.getElementById('r_equip_photo').value = equipB64 ? 'Captured' : '';
-  if (obj.installYear && obj.installYear.length === 4) {
+  document.getElementById('r_install').value = '';
+  document.getElementById('r_warranty').value = '';
+  if (/^(19|20)\d{2}$/.test(obj.installYear)) {
     document.getElementById('r_install').value = obj.installYear + '-01-01';
   }
 
@@ -555,6 +574,11 @@ function doDownload() {
 }
 
 function doReset() {
+  scanVersion++;
+  document.getElementById('plate_review').removeAttribute('src');
+  document.getElementById('equip_input').value = '';
+  document.getElementById('photo_input').value = '';
+  document.getElementById('equip_thumb_img').removeAttribute('src');
   photoB64 = null;
   equipB64 = null;
   document.getElementById('sel_rest').value = '';
